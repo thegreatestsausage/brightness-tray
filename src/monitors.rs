@@ -688,7 +688,7 @@ fn worker_loop(
     let mut last_edit = Instant::now();
     let mut queued = VecDeque::new();
 
-    let publish = |monitors: &[Monitor], queued: &mut VecDeque<Command>| {
+    let publish = |monitors: &[Monitor], queued: &mut VecDeque<Command>, refreshed: bool| {
         let mut infos: Vec<_> = monitors.iter().map(|m| m.info.clone()).collect();
         {
             // A slow write/refresh may have overlapped newer slider edits. Reapply those
@@ -705,13 +705,13 @@ fn worker_loop(
                 let _ = PostMessageW(
                     HWND(notify_hwnd as *mut _),
                     updated_msg,
-                    WPARAM(0),
+                    WPARAM(usize::from(refreshed)),
                     LPARAM(0),
                 );
             }
         }
     };
-    publish(&monitors, &mut queued);
+    publish(&monitors, &mut queued, true);
     loop {
         let command = if let Some(command) = queued.pop_front() {
             command
@@ -724,7 +724,7 @@ fn worker_loop(
                 Ok(command) => command,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     flush(&mut monitors, &mut pending);
-                    publish(&monitors, &mut queued);
+                    publish(&monitors, &mut queued, false);
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -745,14 +745,14 @@ fn worker_loop(
                     Command::SetTargets(targets).merge(monitors.len(), &mut pending);
                     flush(&mut monitors, &mut pending);
                 }
-                publish(&monitors, &mut queued);
+                publish(&monitors, &mut queued, true);
             }
             Command::Shutdown => break,
         }
     }
     if !pending.is_empty() {
         flush(&mut monitors, &mut pending);
-        publish(&monitors, &mut queued);
+        publish(&monitors, &mut queued, false);
     }
 }
 
