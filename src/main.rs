@@ -7,6 +7,7 @@ mod log;
 mod monitors;
 mod popup;
 mod schedule;
+mod settings;
 mod tray;
 
 use config::Config;
@@ -282,6 +283,8 @@ const WM_APP_WHEEL: u32 = WM_APP + 2;
 const WM_APP_SET_ALL: u32 = WM_APP + 3;
 const WM_APP_SET_ONE: u32 = WM_APP + 4;
 const WM_APP_MONITORS_UPDATED: u32 = WM_APP + 5;
+const WM_APP_SETTINGS_SAVED: u32 = WM_APP + 6;
+const WM_APP_OPEN_CONFIG: u32 = WM_APP + 7;
 const TIMER_SCHEDULE: usize = 1;
 const TIMER_REENUM: usize = 2;
 const TIMER_TRAY_RETRY: usize = 3;
@@ -294,6 +297,7 @@ struct App {
     _wheel_hook: Option<TrayWheelHook>,
     wheel_remainder: i32,
     popup: PopupWindow,
+    settings: settings::SettingsWindow,
     tray: TrayIcon,
     worker: MonitorWorker,
     schedule_state: ScheduleState,
@@ -335,6 +339,7 @@ impl App {
             _wheel_hook: TrayWheelHook::install(&tray, WM_APP_WHEEL),
             wheel_remainder: 0,
             popup,
+            settings: settings::SettingsWindow::default(),
             tray,
             worker: MonitorWorker::spawn(
                 config.debounce_ms,
@@ -383,7 +388,7 @@ impl App {
         }
     }
 
-    fn reload_config(&mut self) {
+    fn reload_config(&mut self, settings_saved: bool) {
         let (next, error) =
             config::load_config_or_fallback(&config::config_path(), Some(&self.config));
         if let Some(e) = error {
@@ -394,14 +399,19 @@ impl App {
             next.hotkeys.media_brightness_keys != self.config.hotkeys.media_brightness_keys;
         self.config = next;
         self.register_hotkeys();
-        if media_changed {
+        if media_changed || (settings_saved && self.config.hotkeys.media_brightness_keys) {
             configure_input(self.hwnd, self.config.hotkeys.media_brightness_keys);
         }
         self.worker.set_debounce_ms(self.config.debounce_ms);
         self.apply_schedule_if_active(true);
-        log::info("Configuration reloaded");
-        self.tray
-            .show_balloon(TITLE, "Конфигурация перезагружена", false);
+        if settings_saved {
+            log::info("Settings saved and applied");
+            self.tray.show_balloon(TITLE, "Настройки сохранены", false);
+        } else {
+            log::info("Configuration reloaded");
+            self.tray
+                .show_balloon(TITLE, "Конфигурация перезагружена", false);
+        }
     }
 
     fn open_config(&self) -> Result<(), String> {
@@ -517,12 +527,23 @@ impl App {
                     self.error(&e);
                 }
             }
+            tray::CMD_OPEN_SETTINGS => {
+                if let Err(e) = self.settings.open(
+                    self.hwnd,
+                    WM_APP_SETTINGS_SAVED,
+                    WM_APP_OPEN_CONFIG,
+                    &self.config,
+                    autostart::is_enabled().unwrap_or(false),
+                ) {
+                    self.error(&e);
+                }
+            }
             tray::CMD_OPEN_CONFIG => {
                 if let Err(e) = self.open_config() {
                     self.error(&e);
                 }
             }
-            tray::CMD_RELOAD_CONFIG => self.reload_config(),
+            tray::CMD_RELOAD_CONFIG => self.reload_config(false),
             tray::CMD_EXIT => unsafe { PostQuitMessage(0) },
             _ => {}
         }
@@ -548,6 +569,12 @@ impl App {
                 self.manual_change();
             }
             WM_APP_MONITORS_UPDATED => self.monitors_updated(wp.0 != 0),
+            WM_APP_SETTINGS_SAVED => self.reload_config(true),
+            WM_APP_OPEN_CONFIG => self.command(tray::CMD_OPEN_CONFIG),
+            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                self.tray.refresh_theme();
+                return None;
+            }
             WM_COMMAND => self.command(wp.0 & 0xffff),
             WM_HOTKEY => {
                 if let Some(action) = self.hotkeys.action_for_id(wp.0 as i32) {
@@ -663,6 +690,13 @@ fn message_loop(hwnd: HWND) -> Result<(), String> {
             -1 => break Err(Error::from_win32().to_string()),
             0 => break Ok(()),
             _ => {}
+        }
+        // IsDialogMessageW may dispatch window messages synchronously.
+        let settings = APP.with(|slot| slot.borrow().as_ref()?.settings.hwnd());
+        if let Some(dialog) = settings
+            && unsafe { IsDialogMessageW(dialog, &msg) }.as_bool()
+        {
+            continue;
         }
         if msg.message == WM_KEYDOWN
             && APP.with(|slot| {

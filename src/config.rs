@@ -260,6 +260,91 @@ pub fn parse_config(input: &str) -> Result<Config, String> {
     })
 }
 
+/// Serialize a config to clean, human-readable TOML that round-trips through `parse_config`.
+pub fn serialize_config(cfg: &Config) -> String {
+    use std::fmt::Write as _;
+
+    fn quoted(value: &str) -> String {
+        toml::Value::String(value.to_string()).to_string()
+    }
+
+    fn write_points(out: &mut String, points: &[SchedulePoint]) {
+        let mut sorted: Vec<&SchedulePoint> = points.iter().collect();
+        sorted.sort_by_key(|point| point.minutes);
+        for point in sorted {
+            let time = crate::schedule::format_hhmm(point.minutes);
+            let brightness = point.brightness;
+            let _ = writeln!(out, "{} = {brightness}", quoted(&time));
+        }
+    }
+
+    let step = cfg.step.clamp(1, 50);
+    let debounce_ms = cfg.debounce_ms.clamp(10, 2000);
+    let media = cfg.hotkeys.media_brightness_keys;
+    let enabled = cfg.schedule.enabled;
+    let transition_minutes = cfg.schedule.transition_minutes.min(720);
+    let pause = match cfg.schedule.pause_on_manual {
+        PauseBehavior::UntilNextPoint => "until_next_point",
+        PauseBehavior::Indefinite => "indefinite",
+        PauseBehavior::None => "none",
+    };
+
+    let mut out = String::new();
+    let _ = writeln!(out, "# brightness-tray configuration (saved by the Settings window)");
+    let _ = writeln!(out, "step = {step}");
+    let _ = writeln!(out, "debounce_ms = {debounce_ms}");
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "[hotkeys]");
+    let up = cfg.hotkeys.brightness_up.as_deref().unwrap_or("");
+    let down = cfg.hotkeys.brightness_down.as_deref().unwrap_or("");
+    let toggle = cfg.hotkeys.toggle_schedule.as_deref().unwrap_or("");
+    let _ = writeln!(out, "brightness_up = {}", quoted(up));
+    let _ = writeln!(out, "brightness_down = {}", quoted(down));
+    let _ = writeln!(out, "toggle_schedule = {}", quoted(toggle));
+    let _ = writeln!(out, "media_brightness_keys = {media}");
+
+    // Omitting an empty presets table is fine: the parser defaults it to empty.
+    if !cfg.hotkeys.presets.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "[hotkeys.presets]");
+        for (key, brightness) in &cfg.hotkeys.presets {
+            let _ = writeln!(out, "{} = {brightness}", quoted(key));
+        }
+    }
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "[schedule]");
+    let _ = writeln!(out, "enabled = {enabled}");
+    let _ = writeln!(out, "transition_minutes = {transition_minutes}");
+    let _ = writeln!(out, "pause_on_manual = {}", quoted(pause));
+
+    // Always emit the table so empty points do not revert to the defaults on reload.
+    let _ = writeln!(out);
+    let _ = writeln!(out, "[schedule.points]");
+    write_points(&mut out, &cfg.schedule.points);
+
+    for (name, points) in &cfg.schedule.monitors {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "[schedule.monitors.{}]", quoted(name));
+        write_points(&mut out, points);
+    }
+
+    out
+}
+
+/// Write `cfg` to `path` as TOML, creating parent directories if needed.
+pub fn save_config(path: &Path, cfg: &Config) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create config directory '{}': {e}", parent.display()))?;
+    }
+    std::fs::write(path, serialize_config(cfg))
+        .map_err(|e| format!("failed to write config '{}': {e}", path.display()))
+}
+
 pub fn config_path() -> PathBuf {
     crate::log::app_data_dir().join("config.toml")
 }
@@ -415,5 +500,75 @@ pause_on_manual = "indefinite"
         assert_eq!(std::fs::read_to_string(&new_path).unwrap(), default_config_toml());
         assert_eq!(load_config_or_fallback(&new_path, None).0, Config::default());
         std::fs::remove_file(&new_path).unwrap();
+    }
+
+    #[test]
+    fn serialize_default_round_trips() {
+        let cfg = Config::default();
+        let text = serialize_config(&cfg);
+        assert_eq!(parse_config(&text).unwrap(), cfg);
+    }
+
+    #[test]
+    fn serialize_custom_round_trips() {
+        let mut cfg = Config { step: 25, debounce_ms: 120, ..Config::default() };
+        cfg.hotkeys.brightness_up = None;
+        cfg.hotkeys.brightness_down = None;
+        cfg.hotkeys.toggle_schedule = Some("F13".to_string());
+        cfg.hotkeys.media_brightness_keys = false;
+        cfg.hotkeys.presets.insert("Ctrl+Alt+1".to_string(), 100);
+        // Keys with quotes, backslashes and spaces must be escaped correctly.
+        cfg.hotkeys.presets.insert("odd \"key\" \\ + space".to_string(), 35);
+        cfg.schedule.enabled = true;
+        cfg.schedule.transition_minutes = 45;
+        cfg.schedule.pause_on_manual = PauseBehavior::Indefinite;
+        cfg.schedule.points = vec![
+            SchedulePoint { minutes: 7 * 60 + 30, brightness: 80 },
+            SchedulePoint { minutes: 23 * 60, brightness: 20 },
+        ];
+        cfg.schedule.monitors.insert(
+            "0".to_string(),
+            vec![
+                SchedulePoint { minutes: 7 * 60 + 30, brightness: 90 },
+                SchedulePoint { minutes: 20 * 60, brightness: 50 },
+            ],
+        );
+        cfg.schedule.monitors.insert(
+            "Dell U2723QE".to_string(),
+            vec![SchedulePoint { minutes: 9 * 60, brightness: 60 }],
+        );
+        // Monitor names with quotes/backslashes/spaces, plus empty points.
+        cfg.schedule.monitors.insert("weird \"name\" \\ monitor".to_string(), vec![]);
+
+        let text = serialize_config(&cfg);
+        assert_eq!(parse_config(&text).unwrap(), cfg);
+    }
+
+    #[test]
+    fn serialize_empty_global_points_round_trips() {
+        let mut cfg = Config::default();
+        cfg.schedule.points = vec![];
+        let text = serialize_config(&cfg);
+        assert!(text.contains("[schedule.points]"));
+        assert_eq!(parse_config(&text).unwrap(), cfg);
+    }
+
+    #[test]
+    fn save_config_writes_and_reloads() {
+        let path = unique_path("save");
+        let mut cfg = Config { step: 15, ..Config::default() };
+        cfg.hotkeys.brightness_up = None;
+        cfg.schedule.enabled = true;
+        cfg.schedule.points = vec![];
+        cfg.schedule.monitors.insert(
+            "Saved \"Monitor\"".to_string(),
+            vec![SchedulePoint { minutes: 8 * 60, brightness: 55 }],
+        );
+
+        save_config(&path, &cfg).unwrap();
+        let (loaded, err) = load_config_or_fallback(&path, None);
+        assert!(err.is_none());
+        assert_eq!(loaded, cfg);
+        std::fs::remove_file(&path).unwrap();
     }
 }

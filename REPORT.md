@@ -9,10 +9,11 @@
   - Встроенный экран ноутбука через нативный COM WMI (`WmiMonitorBrightness` / `WmiMonitorBrightnessMethods`, best-effort без запуска дочерних процессов).
   - Неблокирующий фоновый рабочий поток (`brightness-worker`) с дебаунсом и оптимистичным обновлением снимка для UI.
   - Перечитывание мониторов при `WM_DISPLAYCHANGE` и `WM_POWERBROADCAST` (`PBT_APMRESUMEAUTOMATIC` / `PBT_APMRESUMESUSPEND`) с задержкой стабилизации 1.5 с и повторным применением расписания.
-- **Системный трей и нативный попап (`src/tray.rs`, `src/popup.rs`)**:
-  - Иконка в трее через `Shell_NotifyIconW` с программно сгенерированной 32×32 ARGB-иконкой солнца (с антиалиасингом и мягким контуром для светлой и тёмной темы Windows 11), восстановлением по `TaskbarCreated` и отложенным retry при старте до готовности Explorer.
+- **Системный трей, нативный попап и окно настроек (`src/tray.rs`, `src/popup.rs`, `src/settings.rs`)**:
+  - Иконка в трее через `Shell_NotifyIconW` со стандартной монохромной 32×32 ARGB-иконкой солнца в стиле Windows 11 Fluent (кольцо + 8 лучей; автоматически подстраивается под светлую `#1B1B1B` и тёмную `#FFFFFF` тему панели задач через `SystemUsesLightTheme` и `WM_SETTINGCHANGE`), с восстановлением по `TaskbarCreated` и отложенным retry при старте до готовности Explorer.
   - ЛКМ — нативный Win32-попап у трея с `TRACKBAR_CLASS` («Все» + ползунок на каждый монитор с именем и процентами), DPI- и theme-aware (Dark/Light), закрывается при потере фокуса или `Esc`.
-  - ПКМ — меню с пресетами `0/25/50/75/100%`, галочками «Расписание» и «Автозапуск», «Открыть конфиг», «Перечитать конфиг», «Выход».
+  - ПКМ — меню с пресетами `0/25/50/75/100%`, галочками «Расписание» и «Автозапуск», «Настройки…», «Открыть конфиг», «Перечитать конфиг», «Выход».
+  - Нативное Win32-окно «Настройки…» (`src/settings.rs`): создаётся по требованию и полностью уничтожается при закрытии (+0 МБ в простое); редактирует шаг, дебаунс, автозапуск, хоткеи, аппаратные `Fn+F1`/`Fn+F2`, пресеты, расписание и сохраняет валидированный `config.toml` с сохранением per-monitor переопределений.
   - Колесо мыши над иконкой трея (`WH_MOUSE_LL` + `Shell_NotifyIconGetRect`) меняет яркость всех мониторов на ±шаг.
 - **Горячие клавиши и аппаратные `Fn+F1` / `Fn+F2` (`src/hotkeys.rs`, `src/main.rs`)**:
   - Глобальные хоткеи (`RegisterHotKey`), по умолчанию `Ctrl+Alt+Up` / `Ctrl+Alt+Down` (±10%), пресеты и переключение расписания в конфиге; ошибки регистрации логируются и показываются уведомлением без падения.
@@ -30,8 +31,8 @@
 
 - `main.rs` — точка входа (`windows_subsystem = "windows"`), CLI-режим, single-instance мьютекс, скрытое top-level окно сообщений (принимает broadcast-сообщения), `WM_INPUT` (Raw Input `Fn+F1`/`Fn+F2`), таймеры расписания/перечитывания и координация модулей.
 - `monitors.rs` — синхронная и фоновая работа с DDC/CI (`dxva2` + VCP `0x10`), `QueryDisplayConfig` и COM WMI; отдельный поток `brightness-worker` с дебаунсом и снимком `Arc<Mutex<Vec<MonitorInfo>>>`.
-- `tray.rs` — генерация `HICON` в памяти, `Shell_NotifyIconW`, контекстное меню, balloon-уведомления и `WH_MOUSE_LL` хук для колеса мыши.
-- `popup.rs` — нативное Win32-окно с `TRACKBAR_CLASS` и подписями, привязка к work area монитора, тема Windows и автоскрытие по `WA_INACTIVE`.
+- `tray.rs` — генерация адаптивной монохромной `HICON` в памяти, `Shell_NotifyIconW`, контекстное меню, balloon-уведомления и `WH_MOUSE_LL` хук для колеса мыши.
+- `popup.rs`, `settings.rs` — нативное Win32-окно попапа с `TRACKBAR_CLASS` (закрытие по `WA_INACTIVE`) и создаваемое по клику окно «Настройки…» с сохранением в `config.toml`.
 - `config.rs`, `schedule.rs`, `hotkeys.rs` — чистые функции разбора TOML, расчёта яркости с интерполяцией через полночь и парсинга хоткеев, плюс тонкая обёртка `RegisterHotKey`.
 - `autostart.rs`, `log.rs` — реестр HKCU `Run` и потокобезопасный лог `%APPDATA%\brightness-tray\brightness-tray.log` с ограничением 512 КБ.
 
@@ -49,10 +50,10 @@
 
 | Проверка | Результат |
 | --- | --- |
-| `cargo test` | **37 passed, 0 failed** (включая тесты интерполяции через полночь, парсинга конфига/хоткеев, CLI, HID Consumer Control, DDC-математики, позиционирования попапа) |
+| `cargo test` | **49 passed, 0 failed** (интерполяция через полночь, парсинг и сериализация конфига, хоткеи, CLI, HID Consumer Control, DDC-математика, позиционирование попапа, монохромная иконка и валидация формы настроек) |
 | `cargo clippy --all-targets -- -D warnings` | **Чисто (0 предупреждений)** |
 | `cargo build --release` | **Успешно** (`opt-level="z"`, `lto=true`, `codegen-units=1`, `panic="abort"`, `strip=true`) |
-| Размер `target\release\brightness-tray.exe` | **465 920 байт (0.44 МБ)** — требование `< 5 МБ` выполнено с >10× запасом |
+| Размер `target\release\brightness-tray.exe` | **502 784 байт (0.48 МБ)** — требование `< 5 МБ` выполнено с >10× запасом (+36 КБ после добавления окна настроек) |
 | `--list` на реальном железе | `0: GI27U1632HE [DDC/CI] 100%` (exit `0`) |
 | `--set` + восстановление | `--set 90 --monitor 0` → `--list` подтвердил `90%`; `--set 100 --monitor 0` → `--list` подтвердил восстановление `100%` |
 | `--autostart on` / `off` | Запись `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\BrightnessTray` создана (`"D:\Dev\brightness-tray\target\release\brightness-tray.exe"`), затем удалена; после тестов автозапуск выключен (`False`) |
@@ -75,6 +76,10 @@
    - Написал документацию и проверил встроенные TOML-примеры. Оркестратор сверил соответствие с финальным `main.rs` и дополнил опцию `-h`.
 5. **Hy4 (`opencode` / `opencode-go/hy4-flash`) — код-ревью (`reports/review.md`)**:
    - Провёл статический аудит всех 11 файлов (0 Critical, 0 Major, 5 Minor, 5 Notes). Оркестратор исправил M1 (`-h` в README) и M3 (убран лишний `RIDEV_REMOVE` на старте при `media_brightness_keys = false`).
+6. **Hy4 (`opencode` / `opencode-go/hy4-flash`) — сериализация конфига (`reports/config-serialize.md`)**:
+   - Реализовал `serialize_config`/`save_config` с 4 round-trip тестами и обновил `README.md`. Проверено оркестратором по `git diff` и `cargo test` (41/41).
+7. **GPT Astra 6.3 (`codex` / `gpt-6.3-astra`, `reasoningEffort: high`) — монохромная иконка и окно настроек (`reports/settings-and-monochrome-icon.md`)**:
+   - Реализовал стандартную монохромную иконку трея (адаптация под `SystemUsesLightTheme` + `WM_SETTINGCHANGE`) и нативное Win32-окно `src/settings.rs` с 8 новыми тестами. Проверено оркестратором по `git diff`, `cargo test` (49/49), `cargo clippy` и размеру release-бинарника (502 784 байт).
 
 ## Ограничения и что стоит проверить пользователю вручную
 
