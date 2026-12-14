@@ -443,7 +443,10 @@ fn property(object: &IWbemClassObject, name: PCWSTR) -> WinResult<VARIANT> {
     Ok(value)
 }
 
-fn enumerate_wmi_in_session(session: &Rc<WmiSession>, monitors: &mut Vec<Monitor>) -> WinResult<()> {
+fn enumerate_wmi_in_session(
+    session: &Rc<WmiSession>,
+    monitors: &mut Vec<Monitor>,
+) -> WinResult<()> {
     let panels = session.query(
         "SELECT InstanceName, CurrentBrightness FROM WmiMonitorBrightness WHERE Active = TRUE",
     )?;

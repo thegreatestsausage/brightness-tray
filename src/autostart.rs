@@ -64,7 +64,8 @@ pub fn is_enabled() -> Result<bool, String> {
 
 pub fn set_enabled(enabled: bool) -> Result<(), String> {
     let command = if enabled {
-        let exe = std::env::current_exe().map_err(|e| format!("failed to locate executable: {e}"))?;
+        let exe =
+            std::env::current_exe().map_err(|e| format!("failed to locate executable: {e}"))?;
         Some(format_command(&exe))
     } else {
         None
@@ -88,7 +89,8 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
     }
 
     let result = if let Some(data) = &data {
-        let bytes = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), data.len() * 2) };
+        let bytes =
+            unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), data.len() * 2) };
         unsafe { RegSetValueExW(key, PCWSTR::from_raw(name.as_ptr()), 0, REG_SZ, Some(bytes)) }
     } else {
         unsafe { RegDeleteValueW(key, PCWSTR::from_raw(name.as_ptr())) }

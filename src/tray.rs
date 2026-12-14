@@ -72,7 +72,11 @@ fn create_sun_icon(light_taskbar: bool) -> Result<HICON, String> {
             .map_err(|e| e.to_string())?;
         let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), 32 * 32);
         for (i, pixel) in pixels.iter_mut().enumerate() {
-            *pixel = sun_pixel((i % 32) as f32 - 15.5, (i / 32) as f32 - 15.5, light_taskbar);
+            *pixel = sun_pixel(
+                (i % 32) as f32 - 15.5,
+                (i / 32) as f32 - 15.5,
+                light_taskbar,
+            );
         }
         let mask = CreateBitmap(32, 32, 1, 1, None);
         let icon = if mask.is_invalid() {
@@ -132,9 +136,7 @@ impl TrayIcon {
             added: Cell::new(false),
         };
         if let Err(e) = tray.re_add() {
-            log::warn(&format!(
-                "Tray icon deferred (taskbar not ready yet): {e}"
-            ));
+            log::warn(&format!("Tray icon deferred (taskbar not ready yet): {e}"));
         }
         Ok(tray)
     }
@@ -353,7 +355,10 @@ mod tests {
             assert_eq!(sun_pixel(6.0, 0.0, light), ink);
             for i in 0..8 {
                 let angle = i as f32 * std::f32::consts::FRAC_PI_4;
-                assert_eq!(sun_pixel(12.0 * angle.cos(), 12.0 * angle.sin(), light), ink);
+                assert_eq!(
+                    sun_pixel(12.0 * angle.cos(), 12.0 * angle.sin(), light),
+                    ink
+                );
             }
         }
     }

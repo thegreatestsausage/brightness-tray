@@ -137,13 +137,15 @@ impl ScheduleState {
                 self.paused = true;
                 self.paused_at = None;
             }
-            PauseBehavior::UntilNextPoint => match active_point_minutes(&config.points, now_minutes) {
-                Some(point) => {
-                    self.paused = true;
-                    self.paused_at = Some(point);
+            PauseBehavior::UntilNextPoint => {
+                match active_point_minutes(&config.points, now_minutes) {
+                    Some(point) => {
+                        self.paused = true;
+                        self.paused_at = Some(point);
+                    }
+                    None => self.clear_pause(),
                 }
-                None => self.clear_pause(),
-            },
+            }
         }
     }
 
@@ -180,7 +182,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn pt(hour: u16, minute: u16, brightness: u8) -> SchedulePoint {
-        SchedulePoint { minutes: hour * 60 + minute, brightness }
+        SchedulePoint {
+            minutes: hour * 60 + minute,
+            brightness,
+        }
     }
 
     fn config(points: Vec<SchedulePoint>, behavior: PauseBehavior) -> ScheduleConfig {

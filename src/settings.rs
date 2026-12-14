@@ -46,9 +46,14 @@ fn parse_lines(
             continue;
         }
         let context = |message: &str| format!("{section}, строка {}: {message}", index + 1);
-        let (key, value) = line.split_once('=')
+        let (key, value) = line
+            .split_once('=')
             .ok_or_else(|| context("пропущен знак «=»"))?;
-        let brightness = value.trim().parse::<u8>().ok().filter(|v| *v <= 100)
+        let brightness = value
+            .trim()
+            .parse::<u8>()
+            .ok()
+            .filter(|v| *v <= 100)
             .ok_or_else(|| context("укажите целое число от 0 до 100"))?;
         add(key.trim(), brightness).map_err(|e| context(&e))?;
     }
@@ -56,8 +61,7 @@ fn parse_lines(
 }
 
 fn unique_hotkey(key: &str, seen: &mut BTreeSet<(u32, u32)>) -> Result<(), String> {
-    let spec = hotkeys::parse_hotkey(key)
-        .map_err(|_| format!("недопустимое сочетание «{key}»"))?;
+    let spec = hotkeys::parse_hotkey(key).map_err(|_| format!("недопустимое сочетание «{key}»"))?;
     if !seen.insert((spec.modifiers, spec.vk)) {
         return Err(format!("сочетание «{key}» уже занято"));
     }
@@ -87,7 +91,10 @@ fn parse_schedule_points(text: &str) -> Result<Vec<SchedulePoint>, String> {
     })?;
     Ok(points
         .into_iter()
-        .map(|(minutes, brightness)| SchedulePoint { minutes, brightness })
+        .map(|(minutes, brightness)| SchedulePoint {
+            minutes,
+            brightness,
+        })
         .collect())
 }
 
@@ -110,7 +117,10 @@ fn validate_and_build_config(
     original_monitors: &MonitorPoints,
 ) -> Result<Config, String> {
     let number = |text: &str, name: &str, min, max| {
-        text.trim().parse::<u16>().ok().filter(|n| (min..=max).contains(n))
+        text.trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|n| (min..=max).contains(n))
             .ok_or_else(|| format!("{name}: укажите целое число от {min} до {max}."))
     };
     let step = number(&form.step, "Шаг яркости", 1, 50)? as u8;
@@ -190,7 +200,10 @@ fn read_form(hwnd: HWND) -> Result<Form, String> {
         presets: text(PRESETS)?,
         enabled: checked(hwnd, ENABLED),
         transition: text(TRANSITION)?,
-        pause: PAUSE_OPTIONS.get(index.0 as usize).ok_or("Выберите режим паузы.")?.0,
+        pause: PAUSE_OPTIONS
+            .get(index.0 as usize)
+            .ok_or("Выберите режим паузы.")?
+            .0,
         points: text(POINTS)?,
     })
 }
@@ -221,12 +234,25 @@ impl Controls {
     ) -> WinResult<HWND> {
         let hwnd = unsafe {
             CreateWindowExW(
-                WINDOW_EX_STYLE(0), class, &HSTRING::from(text),
+                WINDOW_EX_STYLE(0),
+                class,
+                &HSTRING::from(text),
                 WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style),
-                0, 0, 0, 0, self.parent, HMENU(id as *mut _), None, None,
+                0,
+                0,
+                0,
+                0,
+                self.parent,
+                HMENU(id as *mut _),
+                None,
+                None,
             )?
         };
-        self.items.push(Control { hwnd, bounds, heading: id == -1 });
+        self.items.push(Control {
+            hwnd,
+            bounds,
+            heading: id == -1,
+        });
         Ok(hwnd)
     }
 
@@ -244,8 +270,13 @@ impl Controls {
         self.label(label, y + 3, 223)?;
         let numeric = matches!(id, STEP | DEBOUNCE | TRANSITION);
         let style = ES_AUTOHSCROLL | if numeric { ES_NUMBER } else { 0 };
-        self.add(w!("EDIT"), id, value, WS_BORDER.0 | WS_TABSTOP.0 | style as u32,
-            [244, y, if numeric { 80 } else { 200 }, 23])?;
+        self.add(
+            w!("EDIT"),
+            id,
+            value,
+            WS_BORDER.0 | WS_TABSTOP.0 | style as u32,
+            [244, y, if numeric { 80 } else { 200 }, 23],
+        )?;
         Ok(())
     }
 
@@ -258,15 +289,22 @@ impl Controls {
         text: &str,
     ) -> WinResult<()> {
         self.label(label, y, 428)?;
-        let style = WS_BORDER.0 | WS_TABSTOP.0 | WS_VSCROLL.0
+        let style = WS_BORDER.0
+            | WS_TABSTOP.0
+            | WS_VSCROLL.0
             | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32;
         self.add(w!("EDIT"), id, text, style, [16, y + 20, 428, height])?;
         Ok(())
     }
 
     fn checkbox(&mut self, id: i32, y: i32, label: &str, on: bool) -> WinResult<()> {
-        let button = self.add(w!("BUTTON"), id, label,
-            WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32, [16, y, 428, 21])?;
+        let button = self.add(
+            w!("BUTTON"),
+            id,
+            label,
+            WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
+            [16, y, 428, 21],
+        )?;
         unsafe { SendMessageW(button, BM_SETCHECK, WPARAM(on as usize), LPARAM(0)) };
         Ok(())
     }
@@ -274,21 +312,50 @@ impl Controls {
     fn populate(&mut self, cfg: &Config, autostart: bool) -> WinResult<i32> {
         self.heading("Общие", 10)?;
         self.edit(STEP, 31, "Шаг яркости (1–50%):", &cfg.step.to_string())?;
-        self.edit(DEBOUNCE, 59, "Дебаунс (10–2000 мс):", &cfg.debounce_ms.to_string())?;
-        self.checkbox(AUTOSTART, 87, "Запускать вместе с Windows (автозапуск)", autostart)?;
+        self.edit(
+            DEBOUNCE,
+            59,
+            "Дебаунс (10–2000 мс):",
+            &cfg.debounce_ms.to_string(),
+        )?;
+        self.checkbox(
+            AUTOSTART,
+            87,
+            "Запускать вместе с Windows (автозапуск)",
+            autostart,
+        )?;
 
         let keys = &cfg.hotkeys;
         self.heading("Горячие клавиши", 116)?;
-        self.edit(UP, 137, "Увеличить яркость:", keys.brightness_up.as_deref().unwrap_or(""))?;
-        self.edit(DOWN, 165, "Уменьшить яркость:", keys.brightness_down.as_deref().unwrap_or(""))?;
         self.edit(
-            TOGGLE, 193, "Переключить расписание:", keys.toggle_schedule.as_deref().unwrap_or(""),
+            UP,
+            137,
+            "Увеличить яркость:",
+            keys.brightness_up.as_deref().unwrap_or(""),
+        )?;
+        self.edit(
+            DOWN,
+            165,
+            "Уменьшить яркость:",
+            keys.brightness_down.as_deref().unwrap_or(""),
+        )?;
+        self.edit(
+            TOGGLE,
+            193,
+            "Переключить расписание:",
+            keys.toggle_schedule.as_deref().unwrap_or(""),
         )?;
         self.checkbox(
-            MEDIA, 221, "Аппаратные клавиши яркости (Fn+F1 / Fn+F2)", keys.media_brightness_keys,
+            MEDIA,
+            221,
+            "Аппаратные клавиши яркости (Fn+F1 / Fn+F2)",
+            keys.media_brightness_keys,
         )?;
         self.multiline(
-            PRESETS, 246, 58, "Пресеты (по строкам: Хоткей = 0..100):",
+            PRESETS,
+            246,
+            58,
+            "Пресеты (по строкам: Хоткей = 0..100):",
             &format_presets(&keys.presets),
         )?;
 
@@ -296,11 +363,19 @@ impl Controls {
         self.heading("Расписание", 334)?;
         self.checkbox(ENABLED, 355, "Включить расписание", schedule.enabled)?;
         self.edit(
-            TRANSITION, 381, "Плавный переход (0–720 мин):", &schedule.transition_minutes.to_string(),
+            TRANSITION,
+            381,
+            "Плавный переход (0–720 мин):",
+            &schedule.transition_minutes.to_string(),
         )?;
         self.label("При ручном изменении:", 412, 223)?;
-        let combo = self.add(w!("COMBOBOX"), PAUSE, "",
-            WS_TABSTOP.0 | WS_VSCROLL.0 | CBS_DROPDOWNLIST as u32, [244, 409, 200, 128])?;
+        let combo = self.add(
+            w!("COMBOBOX"),
+            PAUSE,
+            "",
+            WS_TABSTOP.0 | WS_VSCROLL.0 | CBS_DROPDOWNLIST as u32,
+            [244, 409, 200, 128],
+        )?;
         for (index, (mode, label)) in PAUSE_OPTIONS.iter().enumerate() {
             unsafe {
                 if SendMessageW(combo, CB_ADDSTRING, WPARAM(0), LPARAM(label.0 as isize)).0 < 0 {
@@ -312,15 +387,22 @@ impl Controls {
             }
         }
         self.multiline(
-            POINTS, 438, 74, "Точки расписания (по строкам: HH:MM = 0..100):",
+            POINTS,
+            438,
+            74,
+            "Точки расписания (по строкам: HH:MM = 0..100):",
             &format_schedule_points(&schedule.points),
         )?;
 
         let mut y = 544;
         if !schedule.monitors.is_empty() {
-            self.add(w!("STATIC"), 0,
+            self.add(
+                w!("STATIC"),
+                0,
                 "Индивидуальные переопределения по мониторам сохраняются из config.toml",
-                0, [16, 538, 428, 36])?;
+                0,
+                [16, 538, 428, 36],
+            )?;
             y += 38;
         }
         for (id, text, x, width) in [
@@ -328,8 +410,18 @@ impl Controls {
             (IDOK.0, "Сохранить", 244, 96),
             (IDCANCEL.0, "Отмена", 348, 96),
         ] {
-            let style = if id == IDOK.0 { BS_DEFPUSHBUTTON } else { BS_PUSHBUTTON };
-            self.add(w!("BUTTON"), id, text, WS_TABSTOP.0 | style as u32, [x, y, width, 28])?;
+            let style = if id == IDOK.0 {
+                BS_DEFPUSHBUTTON
+            } else {
+                BS_PUSHBUTTON
+            };
+            self.add(
+                w!("BUTTON"),
+                id,
+                text,
+                WS_TABSTOP.0 | style as u32,
+                [x, y, width, 28],
+            )?;
         }
         Ok(y + 40)
     }
@@ -346,8 +438,14 @@ fn message_fonts(dpi: u32) -> WinResult<[Owned<HFONT>; 2]> {
     };
     unsafe {
         if SystemParametersInfoForDpi(
-            SPI_GETNONCLIENTMETRICS.0, metrics.cbSize, Some((&raw mut metrics).cast()), 0, dpi,
-        ).is_err() {
+            SPI_GETNONCLIENTMETRICS.0,
+            metrics.cbSize,
+            Some((&raw mut metrics).cast()),
+            0,
+            dpi,
+        )
+        .is_err()
+        {
             metrics.lfMessageFont.lfHeight = -scale(13, dpi);
             let face = &mut metrics.lfMessageFont.lfFaceName;
             for (dest, ch) in face.iter_mut().zip("Segoe UI\0".encode_utf16()) {
@@ -397,8 +495,10 @@ impl Dialog {
         let available_w = work.right - work.left - frame_w;
         let available_h = work.bottom - work.top - frame_h;
         // Keep the action row on screen even on small displays at high scaling.
-        let dpi = (dpi as i32).min(available_h * 96 / self.height)
-            .min(available_w * 96 / 460).max(1) as u32;
+        let dpi = (dpi as i32)
+            .min(available_h * 96 / self.height)
+            .min(available_w * 96 / 460)
+            .max(1) as u32;
         let width = scale(460, dpi) + frame_w;
         let height = scale(self.height, dpi) + frame_h;
         let origin = position.unwrap_or(POINT {
@@ -407,10 +507,15 @@ impl Dialog {
         });
         let fonts = message_fonts(dpi)?;
         unsafe {
-            SetWindowPos(self.controls.parent, None,
+            SetWindowPos(
+                self.controls.parent,
+                None,
                 origin.x.min(work.right - width).max(work.left),
                 origin.y.min(work.bottom - height).max(work.top),
-                width, height, SWP_NOZORDER | SWP_NOACTIVATE)?;
+                width,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )?;
             for item in &self.controls.items {
                 let [x, y, w, h] = item.bounds.map(|v| scale(v, dpi));
                 SetWindowPos(item.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)?;
@@ -428,7 +533,10 @@ impl Dialog {
     fn notify(&self, message: u32) {
         if let Err(e) = unsafe { PostMessageW(self.owner, message, WPARAM(0), LPARAM(0)) } {
             log::error(&format!("Settings notification failed: {e}"));
-            warning(self.controls.parent, &format!("Не удалось передать команду приложению: {e}"));
+            warning(
+                self.controls.parent,
+                &format!("Не удалось передать команду приложению: {e}"),
+            );
         }
     }
 
@@ -438,8 +546,13 @@ impl Dialog {
         let new_config = validate_and_build_config(&form, &self.original_monitors)?;
         let startup = checked(hwnd, AUTOSTART);
         config::save_config(&config::config_path(), &new_config)?;
-        if startup != self.initial_autostart && let Err(e) = autostart::set_enabled(startup) {
-            warning(hwnd, &format!("Настройки сохранены, но изменить автозапуск не удалось.\n{e}"));
+        if startup != self.initial_autostart
+            && let Err(e) = autostart::set_enabled(startup)
+        {
+            warning(
+                hwnd,
+                &format!("Настройки сохранены, но изменить автозапуск не удалось.\n{e}"),
+            );
         }
         self.notify(self.msg_saved);
         Ok(())
@@ -449,7 +562,10 @@ impl Dialog {
 fn warning(hwnd: HWND, message: &str) {
     unsafe {
         MessageBoxW(
-            hwnd, &HSTRING::from(message), w!("Ошибка в настройках"), MB_OK | MB_ICONWARNING,
+            hwnd,
+            &HSTRING::from(message),
+            w!("Ошибка в настройках"),
+            MB_OK | MB_ICONWARNING,
         );
     }
 }
@@ -476,20 +592,29 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                         x: rect.left.midpoint(rect.right),
                         y: rect.top.midpoint(rect.bottom),
                     };
-                    let pos = POINT { x: rect.left, y: rect.top };
+                    let pos = POINT {
+                        x: rect.left,
+                        y: rect.top,
+                    };
                     let dpi = (wp.0 & 0xffff) as u32;
-                    if let Err(e) = work_area(center)
-                        .and_then(|work| dialog.layout(dpi, work, Some(pos)))
+                    if let Err(e) =
+                        work_area(center).and_then(|work| dialog.layout(dpi, work, Some(pos)))
                     {
                         log::warn(&format!("Settings DPI update failed: {e}"));
                     }
                 }
-                WM_CLOSE => { let _ = DestroyWindow(hwnd); }
+                WM_CLOSE => {
+                    let _ = DestroyWindow(hwnd);
+                }
                 WM_COMMAND => match (wp.0 & 0xffff) as i32 {
                     OPEN_CONFIG => dialog.notify(dialog.msg_open_config),
-                    id if id == IDCANCEL.0 => { let _ = DestroyWindow(hwnd); }
+                    id if id == IDCANCEL.0 => {
+                        let _ = DestroyWindow(hwnd);
+                    }
                     id if id == IDOK.0 => match dialog.save() {
-                        Ok(()) => { let _ = DestroyWindow(hwnd); }
+                        Ok(()) => {
+                            let _ = DestroyWindow(hwnd);
+                        }
                         Err(e) => warning(hwnd, &e),
                     },
                     _ => {}
@@ -504,20 +629,22 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
 
 fn register_class() -> WinResult<()> {
     static REGISTERED: OnceLock<WinResult<()>> = OnceLock::new();
-    REGISTERED.get_or_init(|| unsafe {
-        let class = WNDCLASSW {
-            lpfnWndProc: Some(settings_proc),
-            hInstance: GetModuleHandleW(None)?.into(),
-            hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as *mut _),
-            lpszClassName: CLASS,
-            ..Default::default()
-        };
-        if RegisterClassW(&class) == 0 {
-            return Err(Error::from_win32());
-        }
-        Ok(())
-    }).clone()
+    REGISTERED
+        .get_or_init(|| unsafe {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(settings_proc),
+                hInstance: GetModuleHandleW(None)?.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as *mut _),
+                lpszClassName: CLASS,
+                ..Default::default()
+            };
+            if RegisterClassW(&class) == 0 {
+                return Err(Error::from_win32());
+            }
+            Ok(())
+        })
+        .clone()
 }
 
 #[derive(Default)]
@@ -527,7 +654,9 @@ pub struct SettingsWindow {
 
 impl SettingsWindow {
     pub fn hwnd(&self) -> Option<HWND> {
-        self.hwnd.get().filter(|&hwnd| unsafe { IsWindow(hwnd).as_bool() })
+        self.hwnd
+            .get()
+            .filter(|&hwnd| unsafe { IsWindow(hwnd).as_bool() })
     }
 
     pub fn open(
@@ -552,18 +681,37 @@ impl SettingsWindow {
             let work = work_area(cursor)?;
             // Build hidden on the target monitor to obtain its DPI without flashing a partial form.
             let hwnd = unsafe {
-                CreateWindowExW(EX_STYLE, CLASS, w!("Настройки — Brightness Tray"), STYLE,
-                    work.left, work.top, 1, 1, owner, None, GetModuleHandleW(None)?, None)?
+                CreateWindowExW(
+                    EX_STYLE,
+                    CLASS,
+                    w!("Настройки — Brightness Tray"),
+                    STYLE,
+                    work.left,
+                    work.top,
+                    1,
+                    1,
+                    owner,
+                    None,
+                    GetModuleHandleW(None)?,
+                    None,
+                )?
             };
             self.hwnd.set(Some(hwnd));
-            let mut controls = Controls { parent: hwnd, items: Vec::new() };
+            let mut controls = Controls {
+                parent: hwnd,
+                items: Vec::new(),
+            };
             let height = controls.populate(config, autostart_enabled)?;
             let dialog = Rc::new(Dialog {
                 handle: self.hwnd.clone(),
-                owner, msg_saved, msg_open_config,
+                owner,
+                msg_saved,
+                msg_open_config,
                 initial_autostart: autostart_enabled,
                 original_monitors: config.schedule.monitors.clone(),
-                controls, height, fonts: Cell::default(),
+                controls,
+                height,
+                fonts: Cell::default(),
             });
             unsafe {
                 dialog.layout(GetDpiForWindow(hwnd), work, None)?;
@@ -588,7 +736,9 @@ impl SettingsWindow {
 
     pub fn close(&mut self) {
         if let Some(hwnd) = self.hwnd() {
-            unsafe { let _ = DestroyWindow(hwnd); }
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
         }
         self.hwnd.set(None);
     }
@@ -632,8 +782,14 @@ mod tests {
     #[test]
     fn presets_reject_syntax_invalid_bindings_and_equivalent_shortcuts() {
         for text in [
-            "Ctrl+1 50", "F13 = 20 = 1", " = 2", "Fn+F1 = 10", "F13 = -1",
-            "F13 = 101", "F13 = 300", "F13 = 20\nF13 = 80",
+            "Ctrl+1 50",
+            "F13 = 20 = 1",
+            " = 2",
+            "Fn+F1 = 10",
+            "F13 = -1",
+            "F13 = 101",
+            "F13 = 300",
+            "F13 = 20\nF13 = 80",
             "Ctrl+Alt+PageUp = 5\nalt+control+pgup = 6",
         ] {
             assert!(parse_presets(text).is_err(), "{text}");
@@ -642,8 +798,12 @@ mod tests {
 
     #[test]
     fn schedule_is_sorted_normalized_and_formatted_for_windows() {
-        let mut points = parse_schedule_points("23:59 = 0\n # early\n\n0:00=100\r\n7:05 = 9").unwrap();
-        assert_eq!(points.iter().map(|p| p.minutes).collect::<Vec<_>>(), [0, 425, 1439]);
+        let mut points =
+            parse_schedule_points("23:59 = 0\n # early\n\n0:00=100\r\n7:05 = 9").unwrap();
+        assert_eq!(
+            points.iter().map(|p| p.minutes).collect::<Vec<_>>(),
+            [0, 425, 1439]
+        );
         points.reverse();
         let text = format_schedule_points(&points);
         assert_eq!(text, "00:00 = 100\r\n07:05 = 9\r\n23:59 = 0");
@@ -653,8 +813,17 @@ mod tests {
 
     #[test]
     fn invalid_or_duplicate_schedule_entries_report_the_line() {
-        for text in ["24:00=1", "12:60=20", "12:0=5", "07:00=50", "10:00 50",
-                     "10:00=101", "10:00=", "10:00=0.1", "12:00=-1"] {
+        for text in [
+            "24:00=1",
+            "12:60=20",
+            "12:0=5",
+            "07:00=50",
+            "10:00 50",
+            "10:00=101",
+            "10:00=",
+            "10:00=0.1",
+            "12:00=-1",
+        ] {
             let error = parse_schedule_points(&format!("7:00=80\n# comment\n{text}")).unwrap_err();
             assert!(error.contains("строка 3"), "{error}");
         }
@@ -674,9 +843,15 @@ mod tests {
         assert!(build("1", "10", "0").is_ok());
         assert!(build("50", "2000", "720").is_ok());
         for (s, d, t) in [
-            ("0", "80", "0"), ("51", "80", "0"), ("", "80", "0"),
-            ("1", "9", "0"), ("1", "2001", "0"), ("1", "100000", "0"),
-            ("1", "10", "-1"), ("1", "10", "721"), ("1", "10", "abc"),
+            ("0", "80", "0"),
+            ("51", "80", "0"),
+            ("", "80", "0"),
+            ("1", "9", "0"),
+            ("1", "2001", "0"),
+            ("1", "100000", "0"),
+            ("1", "10", "-1"),
+            ("1", "10", "721"),
+            ("1", "10", "abc"),
         ] {
             assert!(build(s, d, t).is_err(), "{s}, {d}, {t}");
         }
@@ -685,13 +860,34 @@ mod tests {
     #[test]
     fn invalid_fields_and_cross_action_conflicts_prevent_save() {
         for values in [
-            Form { up: "Ctrl".into(), ..form() },
-            Form { down: "F1".into(), ..form() },
-            Form { toggle: "Fn+F2".into(), ..form() },
-            Form { up: "alt+ctrl+down".into(), ..form() },
-            Form { presets: "f13=100".into(), ..form() },
-            Form { presets: "bad".into(), ..form() },
-            Form { points: "30:00=20".into(), ..form() },
+            Form {
+                up: "Ctrl".into(),
+                ..form()
+            },
+            Form {
+                down: "F1".into(),
+                ..form()
+            },
+            Form {
+                toggle: "Fn+F2".into(),
+                ..form()
+            },
+            Form {
+                up: "alt+ctrl+down".into(),
+                ..form()
+            },
+            Form {
+                presets: "f13=100".into(),
+                ..form()
+            },
+            Form {
+                presets: "bad".into(),
+                ..form()
+            },
+            Form {
+                points: "30:00=20".into(),
+                ..form()
+            },
         ] {
             assert!(validate_and_build_config(&values, &MonitorPoints::new()).is_err());
         }
@@ -721,7 +917,10 @@ mod tests {
             assert_eq!(cfg.schedule.pause_on_manual, pause);
             assert!(cfg.schedule.points.is_empty());
             assert_eq!(cfg.schedule.monitors, monitors);
-            assert_eq!(config::parse_config(&config::serialize_config(&cfg)).unwrap(), cfg);
+            assert_eq!(
+                config::parse_config(&config::serialize_config(&cfg)).unwrap(),
+                cfg
+            );
         }
     }
 }

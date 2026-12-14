@@ -40,9 +40,18 @@ pub struct ScheduleConfig {
 
 fn default_points() -> Vec<SchedulePoint> {
     vec![
-        SchedulePoint { minutes: 7 * 60, brightness: 70 },
-        SchedulePoint { minutes: 20 * 60, brightness: 40 },
-        SchedulePoint { minutes: 23 * 60, brightness: 20 },
+        SchedulePoint {
+            minutes: 7 * 60,
+            brightness: 70,
+        },
+        SchedulePoint {
+            minutes: 20 * 60,
+            brightness: 40,
+        },
+        SchedulePoint {
+            minutes: 23 * 60,
+            brightness: 20,
+        },
     ]
 }
 
@@ -115,7 +124,12 @@ struct RawScheduleConfig {
 
 impl Default for RawConfig {
     fn default() -> Self {
-        Self { step: 10, debounce_ms: 80, hotkeys: RawHotkeysConfig::default(), schedule: RawScheduleConfig::default() }
+        Self {
+            step: 10,
+            debounce_ms: 80,
+            hotkeys: RawHotkeysConfig::default(),
+            schedule: RawScheduleConfig::default(),
+        }
     }
 }
 
@@ -154,7 +168,10 @@ fn points_from_map(map: &BTreeMap<String, u8>) -> Result<Vec<SchedulePoint>, Str
         if !seen.insert(minutes) {
             return Err(format!("duplicate schedule time '{time}'"));
         }
-        points.push(SchedulePoint { minutes, brightness: *brightness });
+        points.push(SchedulePoint {
+            minutes,
+            brightness: *brightness,
+        });
     }
     points.sort_by_key(|point| point.minutes);
     Ok(points)
@@ -227,9 +244,11 @@ pub fn parse_config(input: &str) -> Result<Config, String> {
         "until_next_point" => PauseBehavior::UntilNextPoint,
         "indefinite" => PauseBehavior::Indefinite,
         "none" => PauseBehavior::None,
-        other => return Err(format!(
-            "invalid pause_on_manual '{other}': expected 'until_next_point', 'indefinite' or 'none'"
-        )),
+        other => {
+            return Err(format!(
+                "invalid pause_on_manual '{other}': expected 'until_next_point', 'indefinite' or 'none'"
+            ));
+        }
     };
 
     let mut monitors = BTreeMap::new();
@@ -290,7 +309,10 @@ pub fn serialize_config(cfg: &Config) -> String {
     };
 
     let mut out = String::new();
-    let _ = writeln!(out, "# brightness-tray configuration (saved by the Settings window)");
+    let _ = writeln!(
+        out,
+        "# brightness-tray configuration (saved by the Settings window)"
+    );
     let _ = writeln!(out, "step = {step}");
     let _ = writeln!(out, "debounce_ms = {debounce_ms}");
 
@@ -338,8 +360,12 @@ pub fn save_config(path: &Path, cfg: &Config) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create config directory '{}': {e}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "failed to create config directory '{}': {e}",
+                parent.display()
+            )
+        })?;
     }
     std::fs::write(path, serialize_config(cfg))
         .map_err(|e| format!("failed to write config '{}': {e}", path.display()))
@@ -356,8 +382,12 @@ pub fn ensure_default_config_exists(path: &Path) -> Result<bool, String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create config directory '{}': {e}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "failed to create config directory '{}': {e}",
+                parent.display()
+            )
+        })?;
     }
     std::fs::write(path, default_config_toml())
         .map_err(|e| format!("failed to write default config '{}': {e}", path.display()))?;
@@ -369,7 +399,10 @@ pub fn load_config_or_fallback(path: &Path, fallback: Option<&Config>) -> (Confi
     let input = match std::fs::read_to_string(path) {
         Ok(input) => input,
         Err(e) => {
-            return (fallback, Some(format!("failed to read config '{}': {e}", path.display())));
+            return (
+                fallback,
+                Some(format!("failed to read config '{}': {e}", path.display())),
+            );
         }
     };
     match parse_config(&input) {
@@ -390,13 +423,19 @@ mod tests {
             .join("target")
             .join("test-tmp");
         let _ = std::fs::create_dir_all(&dir);
-        dir.join(format!("brightness-tray-{name}-{}-{n}.toml", std::process::id()))
+        dir.join(format!(
+            "brightness-tray-{name}-{}-{n}.toml",
+            std::process::id()
+        ))
     }
 
     #[test]
     fn empty_and_template_parse_to_defaults() {
         assert_eq!(parse_config("").unwrap(), Config::default());
-        assert_eq!(parse_config(default_config_toml()).unwrap(), Config::default());
+        assert_eq!(
+            parse_config(default_config_toml()).unwrap(),
+            Config::default()
+        );
         let partial = parse_config("[schedule]\nenabled = true\n").unwrap();
         assert_eq!(partial.schedule.points, Config::default().schedule.points);
     }
@@ -436,7 +475,10 @@ pause_on_manual = "indefinite"
         let cfg = parse_config(input).unwrap();
         assert_eq!(cfg.step, 25);
         assert_eq!(cfg.debounce_ms, 120);
-        assert_eq!(cfg.hotkeys.brightness_up.as_deref(), Some("Ctrl+Alt+PageUp"));
+        assert_eq!(
+            cfg.hotkeys.brightness_up.as_deref(),
+            Some("Ctrl+Alt+PageUp")
+        );
         assert_eq!(cfg.hotkeys.brightness_down, None);
         assert_eq!(cfg.hotkeys.toggle_schedule.as_deref(), Some("F13"));
         assert!(!cfg.hotkeys.media_brightness_keys);
@@ -454,11 +496,15 @@ pause_on_manual = "indefinite"
 
     #[test]
     fn empty_hotkey_disables_default() {
-        let cfg = parse_config("[hotkeys]\nbrightness_up = \"\"\nbrightness_down = \"\"\n").unwrap();
+        let cfg =
+            parse_config("[hotkeys]\nbrightness_up = \"\"\nbrightness_down = \"\"\n").unwrap();
         assert_eq!(cfg.hotkeys.brightness_up, None);
         assert_eq!(cfg.hotkeys.brightness_down, None);
         let partial = parse_config("[hotkeys]\nbrightness_down = \"\"\n").unwrap();
-        assert_eq!(partial.hotkeys.brightness_up.as_deref(), Some("Ctrl+Alt+Up"));
+        assert_eq!(
+            partial.hotkeys.brightness_up.as_deref(),
+            Some("Ctrl+Alt+Up")
+        );
         assert_eq!(partial.hotkeys.brightness_down, None);
     }
 
@@ -474,7 +520,9 @@ pause_on_manual = "indefinite"
 
     #[test]
     fn clamps_numeric_ranges() {
-        let cfg = parse_config("step = 0\ndebounce_ms = 1\n[schedule]\ntransition_minutes = 9999\n").unwrap();
+        let cfg =
+            parse_config("step = 0\ndebounce_ms = 1\n[schedule]\ntransition_minutes = 9999\n")
+                .unwrap();
         assert_eq!(cfg.step, 1);
         assert_eq!(cfg.debounce_ms, 10);
         assert_eq!(cfg.schedule.transition_minutes, 720);
@@ -484,7 +532,10 @@ pause_on_manual = "indefinite"
     fn load_falls_back_and_ensures_default() {
         let path = unique_path("load");
         std::fs::write(&path, "[schedule]\npause_on_manual = \"bad\"\n").unwrap();
-        let fallback = Config { step: 17, ..Config::default() };
+        let fallback = Config {
+            step: 17,
+            ..Config::default()
+        };
         let (loaded, err) = load_config_or_fallback(&path, Some(&fallback));
         assert_eq!(loaded, fallback);
         assert!(err.is_some());
@@ -497,8 +548,14 @@ pause_on_manual = "indefinite"
         let new_path = unique_path("ensure");
         assert!(ensure_default_config_exists(&new_path).unwrap());
         assert!(!ensure_default_config_exists(&new_path).unwrap());
-        assert_eq!(std::fs::read_to_string(&new_path).unwrap(), default_config_toml());
-        assert_eq!(load_config_or_fallback(&new_path, None).0, Config::default());
+        assert_eq!(
+            std::fs::read_to_string(&new_path).unwrap(),
+            default_config_toml()
+        );
+        assert_eq!(
+            load_config_or_fallback(&new_path, None).0,
+            Config::default()
+        );
         std::fs::remove_file(&new_path).unwrap();
     }
 
@@ -511,34 +568,57 @@ pause_on_manual = "indefinite"
 
     #[test]
     fn serialize_custom_round_trips() {
-        let mut cfg = Config { step: 25, debounce_ms: 120, ..Config::default() };
+        let mut cfg = Config {
+            step: 25,
+            debounce_ms: 120,
+            ..Config::default()
+        };
         cfg.hotkeys.brightness_up = None;
         cfg.hotkeys.brightness_down = None;
         cfg.hotkeys.toggle_schedule = Some("F13".to_string());
         cfg.hotkeys.media_brightness_keys = false;
         cfg.hotkeys.presets.insert("Ctrl+Alt+1".to_string(), 100);
         // Keys with quotes, backslashes and spaces must be escaped correctly.
-        cfg.hotkeys.presets.insert("odd \"key\" \\ + space".to_string(), 35);
+        cfg.hotkeys
+            .presets
+            .insert("odd \"key\" \\ + space".to_string(), 35);
         cfg.schedule.enabled = true;
         cfg.schedule.transition_minutes = 45;
         cfg.schedule.pause_on_manual = PauseBehavior::Indefinite;
         cfg.schedule.points = vec![
-            SchedulePoint { minutes: 7 * 60 + 30, brightness: 80 },
-            SchedulePoint { minutes: 23 * 60, brightness: 20 },
+            SchedulePoint {
+                minutes: 7 * 60 + 30,
+                brightness: 80,
+            },
+            SchedulePoint {
+                minutes: 23 * 60,
+                brightness: 20,
+            },
         ];
         cfg.schedule.monitors.insert(
             "0".to_string(),
             vec![
-                SchedulePoint { minutes: 7 * 60 + 30, brightness: 90 },
-                SchedulePoint { minutes: 20 * 60, brightness: 50 },
+                SchedulePoint {
+                    minutes: 7 * 60 + 30,
+                    brightness: 90,
+                },
+                SchedulePoint {
+                    minutes: 20 * 60,
+                    brightness: 50,
+                },
             ],
         );
         cfg.schedule.monitors.insert(
             "Dell U2723QE".to_string(),
-            vec![SchedulePoint { minutes: 9 * 60, brightness: 60 }],
+            vec![SchedulePoint {
+                minutes: 9 * 60,
+                brightness: 60,
+            }],
         );
         // Monitor names with quotes/backslashes/spaces, plus empty points.
-        cfg.schedule.monitors.insert("weird \"name\" \\ monitor".to_string(), vec![]);
+        cfg.schedule
+            .monitors
+            .insert("weird \"name\" \\ monitor".to_string(), vec![]);
 
         let text = serialize_config(&cfg);
         assert_eq!(parse_config(&text).unwrap(), cfg);
@@ -556,13 +636,19 @@ pause_on_manual = "indefinite"
     #[test]
     fn save_config_writes_and_reloads() {
         let path = unique_path("save");
-        let mut cfg = Config { step: 15, ..Config::default() };
+        let mut cfg = Config {
+            step: 15,
+            ..Config::default()
+        };
         cfg.hotkeys.brightness_up = None;
         cfg.schedule.enabled = true;
         cfg.schedule.points = vec![];
         cfg.schedule.monitors.insert(
             "Saved \"Monitor\"".to_string(),
-            vec![SchedulePoint { minutes: 8 * 60, brightness: 55 }],
+            vec![SchedulePoint {
+                minutes: 8 * 60,
+                brightness: 55,
+            }],
         );
 
         save_config(&path, &cfg).unwrap();

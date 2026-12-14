@@ -95,7 +95,9 @@ pub fn parse_hotkey(input: &str) -> Result<HotkeySpec, String> {
         };
         if bit != 0 {
             if modifiers & bit != 0 {
-                return Err(format!("invalid hotkey '{input}': duplicate modifier '{token}'"));
+                return Err(format!(
+                    "invalid hotkey '{input}': duplicate modifier '{token}'"
+                ));
             }
             modifiers |= bit;
             continue;
@@ -112,9 +114,15 @@ pub fn parse_hotkey(input: &str) -> Result<HotkeySpec, String> {
 
     let vk = vk.ok_or_else(|| format!("invalid hotkey '{input}': missing key"))?;
     if modifiers == 0 && !(F13_VK..=F24_VK).contains(&vk) {
-        return Err(format!("invalid hotkey '{input}': requires a modifier (except F13..=F24)"));
+        return Err(format!(
+            "invalid hotkey '{input}': requires a modifier (except F13..=F24)"
+        ));
     }
-    Ok(HotkeySpec { modifiers, vk, raw: input.to_string() })
+    Ok(HotkeySpec {
+        modifiers,
+        vk,
+        raw: input.to_string(),
+    })
 }
 
 fn push_binding(
@@ -130,7 +138,11 @@ fn push_binding(
     }
     match parse_hotkey(raw) {
         Ok(spec) => {
-            bindings.push(HotkeyBinding { id: *next_id, spec, action });
+            bindings.push(HotkeyBinding {
+                id: *next_id,
+                spec,
+                action,
+            });
             *next_id += 1;
         }
         Err(e) => errors.push(format!("invalid hotkey '{raw}': {e}")),
@@ -141,11 +153,35 @@ pub fn build_bindings(cfg: &HotkeysConfig) -> (Vec<HotkeyBinding>, Vec<String>) 
     let mut bindings = Vec::new();
     let mut errors = Vec::new();
     let mut next_id = 1;
-    push_binding(cfg.brightness_up.as_deref(), HotkeyAction::BrightnessUp, &mut next_id, &mut bindings, &mut errors);
-    push_binding(cfg.brightness_down.as_deref(), HotkeyAction::BrightnessDown, &mut next_id, &mut bindings, &mut errors);
-    push_binding(cfg.toggle_schedule.as_deref(), HotkeyAction::ToggleSchedule, &mut next_id, &mut bindings, &mut errors);
+    push_binding(
+        cfg.brightness_up.as_deref(),
+        HotkeyAction::BrightnessUp,
+        &mut next_id,
+        &mut bindings,
+        &mut errors,
+    );
+    push_binding(
+        cfg.brightness_down.as_deref(),
+        HotkeyAction::BrightnessDown,
+        &mut next_id,
+        &mut bindings,
+        &mut errors,
+    );
+    push_binding(
+        cfg.toggle_schedule.as_deref(),
+        HotkeyAction::ToggleSchedule,
+        &mut next_id,
+        &mut bindings,
+        &mut errors,
+    );
     for (key, brightness) in &cfg.presets {
-        push_binding(Some(key), HotkeyAction::Preset(*brightness), &mut next_id, &mut bindings, &mut errors);
+        push_binding(
+            Some(key),
+            HotkeyAction::Preset(*brightness),
+            &mut next_id,
+            &mut bindings,
+            &mut errors,
+        );
     }
     (bindings, errors)
 }
@@ -161,12 +197,25 @@ impl HotkeyManager {
         let mut registered = Vec::new();
         for binding in bindings {
             let mut modifiers = binding.spec.modifiers;
-            if matches!(binding.action, HotkeyAction::ToggleSchedule | HotkeyAction::Preset(_)) {
+            if matches!(
+                binding.action,
+                HotkeyAction::ToggleSchedule | HotkeyAction::Preset(_)
+            ) {
                 modifiers |= MOD_NOREPEAT.0;
             }
-            match unsafe { RegisterHotKey(hwnd, binding.id, HOT_KEY_MODIFIERS(modifiers), binding.spec.vk) } {
+            match unsafe {
+                RegisterHotKey(
+                    hwnd,
+                    binding.id,
+                    HOT_KEY_MODIFIERS(modifiers),
+                    binding.spec.vk,
+                )
+            } {
                 Ok(()) => registered.push(binding),
-                Err(e) => errors.push(format!("failed to register hotkey '{}': {e}", binding.spec.raw)),
+                Err(e) => errors.push(format!(
+                    "failed to register hotkey '{}': {e}",
+                    binding.spec.raw
+                )),
             }
         }
         (Self { registered }, errors)
@@ -180,7 +229,10 @@ impl HotkeyManager {
     }
 
     pub fn action_for_id(&self, id: i32) -> Option<HotkeyAction> {
-        self.registered.iter().find(|binding| binding.id == id).map(|binding| binding.action)
+        self.registered
+            .iter()
+            .find(|binding| binding.id == id)
+            .map(|binding| binding.action)
     }
 
     pub fn registered_count(&self) -> usize {
@@ -227,7 +279,16 @@ mod tests {
 
     #[test]
     fn parse_invalid_hotkeys() {
-        for bad in ["", "Ctrl+Alt", "A", "Ctrl+A+B", "Ctrl+UnknownKey", "Ctrl+Ctrl+Up", "Ctrl++Up", "F25"] {
+        for bad in [
+            "",
+            "Ctrl+Alt",
+            "A",
+            "Ctrl+A+B",
+            "Ctrl+UnknownKey",
+            "Ctrl+Ctrl+Up",
+            "Ctrl++Up",
+            "F25",
+        ] {
             assert!(parse_hotkey(bad).is_err(), "'{bad}' should be rejected");
         }
     }
