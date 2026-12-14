@@ -352,10 +352,13 @@ impl PopupWindow {
             let dpi = GetDpiForWindow(self.hwnd);
             let px = |n| scale(n, dpi);
             let width = px(300);
+            let show_master = monitors.len() >= 2;
             let content_height = if monitors.is_empty() {
                 48
-            } else {
+            } else if show_master {
                 24 + 58 * (monitors.len() as i32 + 1)
+            } else {
+                20 + 58
             };
             let mut size = RECT {
                 right: width,
@@ -391,17 +394,21 @@ impl PopupWindow {
                 let _ = InvalidateRect(self.hwnd, None, true);
                 return Ok(());
             }
-            self.child(
-                w!("STATIC"),
-                "",
-                SS_ETCHEDHORZ,
-                0,
-                [pad, px(66), inner, px(2)],
-            )?;
-            let labels = std::iter::once(("Все", 1))
+            if show_master {
+                self.child(
+                    w!("STATIC"),
+                    "",
+                    SS_ETCHEDHORZ,
+                    0,
+                    [pad, px(66), inner, px(2)],
+                )?;
+            }
+            let labels = show_master
+                .then_some(("Все", 1))
+                .into_iter()
                 .chain(monitors.iter().map(|m| (m.name.as_str(), m.id + 2)));
             for (index, (name, id)) in labels.enumerate() {
-                let top = px(12 + index as i32 * 58 + if index > 0 { 4 } else { 0 });
+                let top = px(12 + index as i32 * 58 + if show_master && index > 0 { 4 } else { 0 });
                 self.child(
                     w!("STATIC"),
                     name,
@@ -438,7 +445,10 @@ impl PopupWindow {
 
     fn update_values(&mut self, monitors: &[MonitorInfo]) {
         self.events.updating_ui.set(true);
-        let values = std::iter::once(mean(monitors)).chain(monitors.iter().map(|m| m.brightness));
+        let values = (monitors.len() >= 2)
+            .then(|| mean(monitors))
+            .into_iter()
+            .chain(monitors.iter().map(|m| m.brightness));
         for (row, value) in self.rows.iter_mut().zip(values) {
             if row.value.replace(value) != Some(value) {
                 unsafe {

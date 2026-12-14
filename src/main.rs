@@ -43,6 +43,7 @@ const USAGE: &str = "Usage:
   brightness-tray.exe --list                  List controllable monitors
   brightness-tray.exe --set <0-100> [--monitor N]  Set all monitors or zero-based index N
   brightness-tray.exe --autostart on|off      Change startup at sign-in
+  brightness-tray.exe --debug-keys            Log raw keyboard/HID key events for 15 seconds
   brightness-tray.exe --help | -h             Show this help";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -54,6 +55,7 @@ enum CliAction {
         monitor: Option<usize>,
     },
     Autostart(bool),
+    DebugKeys,
     Help,
 }
 
@@ -74,6 +76,7 @@ fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, 
     match args.as_slice() {
         [] => Ok(CliAction::RunGui),
         ["--list"] => Ok(CliAction::List),
+        ["--debug-keys"] => Ok(CliAction::DebugKeys),
         ["--help" | "-h"] => Ok(CliAction::Help),
         ["--autostart", "on"] => Ok(CliAction::Autostart(true)),
         ["--autostart", "off"] => Ok(CliAction::Autostart(false)),
@@ -99,6 +102,9 @@ fn execute_cli(action: CliAction) -> Result<(), String> {
             autostart::set_enabled(enabled)?;
             println!("Autostart {}", if enabled { "on" } else { "off" });
             return Ok(());
+        }
+        CliAction::DebugKeys => {
+            return run_debug_keys();
         }
         CliAction::Help => {
             println!(
@@ -165,6 +171,8 @@ fn main() -> ExitCode {
 }
 
 const CONSUMER_PAGE: u16 = 0x0c;
+const LOGITECH_VENDOR_ID: u32 = 0x046d;
+const LOGITECH_HIDPP_PAGE: u16 = 0xff00;
 
 fn classify_consumer_usages(usages: &[u16]) -> Option<i8> {
     match (usages.contains(&0x006f), usages.contains(&0x0070)) {
@@ -174,19 +182,70 @@ fn classify_consumer_usages(usages: &[u16]) -> Option<i8> {
     }
 }
 
-fn set_raw_input_brightness_keys(hwnd: HWND, enabled: bool) -> Result<(), String> {
-    let device = RAWINPUTDEVICE {
-        usUsagePage: CONSUMER_PAGE,
-        usUsage: 1,
-        dwFlags: if enabled {
-            RIDEV_INPUTSINK
-        } else {
-            RIDEV_REMOVE
-        },
-        hwndTarget: if enabled { hwnd } else { HWND::default() },
+// Logitech HID++ 2.0 REPROG_CONTROLS_V4 (0x1B04) divertedButtonsEvent:
+// Byte 0: 0x10 (short, 7B) or 0x11 (long, 20B)
+// Byte 1: device index
+// Byte 2: feature index
+// Byte 3: 0x00 (event 0 = divertedButtonsEvent, sw_id 0 = device notification)
+// Bytes 4..: big-endian 16-bit Control IDs (0x00C7 = Brightness Down, 0x00C8 = Brightness Up)
+fn classify_logitech_hidpp_report(report: &[u8]) -> Option<i8> {
+    if report.len() < 7 || !matches!(report[0], 0x10 | 0x11) || report[3] != 0x00 {
+        return None;
+    }
+    let cid_end = if report[0] == 0x11 {
+        report.len().min(12)
+    } else {
+        6
     };
-    unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) }
-        .map_err(|e| format!("Consumer Control registration failed (enabled={enabled}): {e}"))
+    let (mut up, mut down) = (false, false);
+    let (pairs, _) = report[4..cid_end].as_chunks::<2>();
+    for &[hi, lo] in pairs {
+        let cid = u16::from_be_bytes([hi, lo]);
+        if cid == 0 {
+            break;
+        }
+        if cid == 0x00c8 {
+            up = true;
+        } else if cid == 0x00c7 {
+            down = true;
+        }
+    }
+    match (up, down) {
+        (true, false) => Some(1),
+        (false, true) => Some(-1),
+        _ => None,
+    }
+}
+
+fn set_raw_input_brightness_keys(hwnd: HWND, enabled: bool) -> Result<(), String> {
+    let flags = if enabled {
+        RIDEV_INPUTSINK
+    } else {
+        RIDEV_REMOVE
+    };
+    let target = if enabled { hwnd } else { HWND::default() };
+    let devices = [
+        RAWINPUTDEVICE {
+            usUsagePage: CONSUMER_PAGE,
+            usUsage: 1,
+            dwFlags: flags,
+            hwndTarget: target,
+        },
+        RAWINPUTDEVICE {
+            usUsagePage: LOGITECH_HIDPP_PAGE,
+            usUsage: 1,
+            dwFlags: flags,
+            hwndTarget: target,
+        },
+        RAWINPUTDEVICE {
+            usUsagePage: LOGITECH_HIDPP_PAGE,
+            usUsage: 2,
+            dwFlags: flags,
+            hwndTarget: target,
+        },
+    ];
+    unsafe { RegisterRawInputDevices(&devices, size_of::<RAWINPUTDEVICE>() as u32) }
+        .map_err(|e| format!("Raw Input brightness keys registration failed (enabled={enabled}): {e}"))
 }
 
 fn configure_input(hwnd: HWND, enabled: bool) {
@@ -237,6 +296,31 @@ fn read_raw_input(input: HRAWINPUT, mut adjust: impl FnMut(i8)) {
         else {
             return;
         };
+        let mut info = RID_DEVICE_INFO {
+            cbSize: size_of::<RID_DEVICE_INFO>() as u32,
+            ..Default::default()
+        };
+        let mut info_sz = info.cbSize;
+        if GetRawInputDeviceInfoW(
+            header.hDevice,
+            RIDI_DEVICEINFO,
+            Some((&raw mut info).cast()),
+            &mut info_sz,
+        ) != u32::MAX
+        {
+            let hid = info.Anonymous.hid;
+            if hid.dwVendorId == LOGITECH_VENDOR_ID && hid.usUsagePage == LOGITECH_HIDPP_PAGE {
+                for report in reports {
+                    if let Some(direction) = classify_logitech_hidpp_report(report) {
+                        adjust(direction);
+                    }
+                }
+                return;
+            }
+            if hid.usUsagePage != CONSUMER_PAGE {
+                return;
+            }
+        }
         let mut length = 0u32;
         if GetRawInputDeviceInfoW(header.hDevice, RIDI_PREPARSEDDATA, None, &mut length) != 0
             || length == 0
@@ -275,6 +359,208 @@ fn read_raw_input(input: HRAWINPUT, mut adjust: impl FnMut(i8)) {
                 adjust(direction);
             }
         }
+    }
+}
+
+fn log_debug_raw_input(input: HRAWINPUT) {
+    const HEADER: u32 = size_of::<RAWINPUTHEADER>() as u32;
+    unsafe {
+        let mut size = 0;
+        if GetRawInputData(input, RID_INPUT, None, &mut size, HEADER) != 0 || size < HEADER {
+            return;
+        }
+        let mut packet = vec![0u8; size as usize];
+        let read = GetRawInputData(
+            input,
+            RID_INPUT,
+            Some(packet.as_mut_ptr().cast()),
+            &mut size,
+            HEADER,
+        );
+        if read < HEADER || read as usize > packet.len() {
+            return;
+        }
+        let header = packet.as_ptr().cast::<RAWINPUTHEADER>().read_unaligned();
+        if header.dwType == RIM_TYPEKEYBOARD.0
+            && (read as usize) >= offset_of!(RAWINPUT, data) + size_of::<RAWKEYBOARD>()
+        {
+            let kb = packet
+                .as_ptr()
+                .add(offset_of!(RAWINPUT, data))
+                .cast::<RAWKEYBOARD>()
+                .read_unaligned();
+            let line = format!(
+                "[DEBUG-KEYS] KBD msg=0x{:04x} vk=0x{:02x} make=0x{:02x} flags=0x{:02x}",
+                kb.Message, kb.VKey, kb.MakeCode, kb.Flags
+            );
+            println!("{line}");
+            let _ = io::stdout().flush();
+            log::info(&line);
+            return;
+        }
+        if header.dwType != RIM_TYPEHID.0 || header.hDevice.is_invalid() {
+            return;
+        }
+        let mut info = RID_DEVICE_INFO {
+            cbSize: size_of::<RID_DEVICE_INFO>() as u32,
+            ..Default::default()
+        };
+        let mut info_sz = info.cbSize;
+        let (vid, pid, page, usage) = if GetRawInputDeviceInfoW(
+            header.hDevice,
+            RIDI_DEVICEINFO,
+            Some((&raw mut info).cast()),
+            &mut info_sz,
+        ) != u32::MAX
+        {
+            let hid = info.Anonymous.hid;
+            (hid.dwVendorId, hid.dwProductId, hid.usUsagePage, hid.usUsage)
+        } else {
+            (0, 0, 0, 0)
+        };
+        let Some(reports) = hid_reports(&mut packet[offset_of!(RAWINPUT, data)..read as usize])
+        else {
+            return;
+        };
+        let mut preparsed_buf = Vec::new();
+        let mut length = 0u32;
+        if GetRawInputDeviceInfoW(header.hDevice, RIDI_PREPARSEDDATA, None, &mut length) == 0
+            && length > 0
+        {
+            preparsed_buf.resize(length as usize, 0u8);
+            let res = GetRawInputDeviceInfoW(
+                header.hDevice,
+                RIDI_PREPARSEDDATA,
+                Some(preparsed_buf.as_mut_ptr().cast()),
+                &mut length,
+            );
+            if res == u32::MAX || res == 0 {
+                preparsed_buf.clear();
+            }
+        }
+        for report in reports {
+            let hex: String = report
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut parsed_usages = Vec::new();
+            if !preparsed_buf.is_empty() {
+                let preparsed = PHIDP_PREPARSED_DATA(preparsed_buf.as_ptr() as isize);
+                let cap = HidP_MaxUsageListLength(HidP_Input, page, preparsed);
+                if cap > 0 {
+                    let mut buf = vec![0u16; cap as usize];
+                    let mut count = cap;
+                    if HidP_GetUsages(
+                        HidP_Input,
+                        page,
+                        0,
+                        buf.as_mut_ptr(),
+                        &mut count,
+                        preparsed,
+                        report,
+                    ) == HIDP_STATUS_SUCCESS
+                    {
+                        parsed_usages.extend_from_slice(&buf[..count as usize]);
+                    }
+                }
+            }
+            let usages_hex: Vec<String> = parsed_usages
+                .iter()
+                .map(|u| format!("0x{u:04x}"))
+                .collect();
+            let line = format!(
+                "[DEBUG-KEYS] HID vid=0x{vid:04x} pid=0x{pid:04x} page=0x{page:04x} usage=0x{usage:04x} usages=[{}] raw=[{hex}]",
+                usages_hex.join(", ")
+            );
+            println!("{line}");
+            let _ = io::stdout().flush();
+            log::info(&line);
+        }
+    }
+}
+
+unsafe extern "system" fn debug_keys_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_INPUT => {
+            log_debug_raw_input(HRAWINPUT(lp.0 as *mut _));
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        WM_TIMER => {
+            unsafe {
+                let _ = KillTimer(hwnd, 1);
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+fn run_debug_keys() -> Result<(), String> {
+    unsafe {
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(debug_keys_proc),
+            hInstance: GetModuleHandleW(None).map_err(|e| e.to_string())?.into(),
+            lpszClassName: w!("BrightnessTrayDebugKeys"),
+            ..Default::default()
+        };
+        if RegisterClassW(&class) == 0 {
+            return Err(Error::from_win32().to_string());
+        }
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class.lpszClassName,
+            w!("Brightness Tray Key Debugger"),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            class.hInstance,
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+        let devices = [
+            (0x0001u16, 0x0006u16), // Keyboard
+            (0x000cu16, 0x0001u16), // Consumer Control
+            (0x0001u16, 0x0080u16), // System Control
+            (0xff00u16, 0x0001u16), // Vendor HID++ short
+            (0xff00u16, 0x0002u16), // Vendor HID++ long
+            (0xffc0u16, 0x0001u16), // Vendor HID
+        ];
+        for (page, usage) in devices {
+            let dev = RAWINPUTDEVICE {
+                usUsagePage: page,
+                usUsage: usage,
+                dwFlags: RIDEV_INPUTSINK,
+                hwndTarget: hwnd,
+            };
+            if let Err(e) =
+                RegisterRawInputDevices(&[dev], size_of::<RAWINPUTDEVICE>() as u32)
+            {
+                let msg = format!("[DEBUG-KEYS] Failed to register page=0x{page:04x} usage=0x{usage:04x}: {e}");
+                println!("{msg}");
+                log::warn(&msg);
+            }
+        }
+        let banner = "[DEBUG-KEYS] Listening for 15 seconds — press Fn+F1 and Fn+F2 now...";
+        println!("{banner}");
+        let _ = io::stdout().flush();
+        log::info(banner);
+        SetTimer(hwnd, 1, 15_000, None);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let _ = DestroyWindow(hwnd);
+        let done = "[DEBUG-KEYS] Finished listening (15s).";
+        println!("{done}");
+        log::info(done);
+        Ok(())
     }
 }
 
@@ -775,6 +1061,7 @@ mod tests {
     fn cli_modes() {
         assert_eq!(parse(""), Ok(CliAction::RunGui));
         assert_eq!(parse("--list"), Ok(CliAction::List));
+        assert_eq!(parse("--debug-keys"), Ok(CliAction::DebugKeys));
         assert_eq!(parse("-h"), Ok(CliAction::Help));
         assert_eq!(parse("--help"), Ok(CliAction::Help));
         assert_eq!(parse("--autostart on"), Ok(CliAction::Autostart(true)));
@@ -837,6 +1124,34 @@ mod tests {
         assert_eq!(classify_consumer_usages(&[0x6f, 0x70]), None);
         assert_eq!(classify_consumer_usages(&[0xe9, 0xea]), None);
         assert_eq!(classify_consumer_usages(&[]), None);
+    }
+
+    #[test]
+    fn logitech_hidpp_classifies_diverted_brightness_keys() {
+        let mut down = [0u8; 20];
+        down[..6].copy_from_slice(&[0x11, 0x01, 0x09, 0x00, 0x00, 0xc7]);
+        assert_eq!(classify_logitech_hidpp_report(&down), Some(-1));
+
+        let mut up = [0u8; 20];
+        up[..6].copy_from_slice(&[0x11, 0x01, 0x09, 0x00, 0x00, 0xc8]);
+        assert_eq!(classify_logitech_hidpp_report(&up), Some(1));
+
+        let mut release = [0u8; 20];
+        release[..4].copy_from_slice(&[0x11, 0x01, 0x09, 0x00]);
+        assert_eq!(classify_logitech_hidpp_report(&release), None);
+
+        let mut proximity = [0u8; 20];
+        proximity[..7].copy_from_slice(&[0x11, 0x02, 0x09, 0x20, 0x00, 0x50, 0x01]);
+        assert_eq!(classify_logitech_hidpp_report(&proximity), None);
+
+        let short_down = [0x10, 0x01, 0x09, 0x00, 0x00, 0xc7, 0x00];
+        assert_eq!(classify_logitech_hidpp_report(&short_down), Some(-1));
+
+        let mut both = [0u8; 20];
+        both[..8].copy_from_slice(&[0x11, 0x01, 0x09, 0x00, 0x00, 0xc7, 0x00, 0xc8]);
+        assert_eq!(classify_logitech_hidpp_report(&both), None);
+
+        assert_eq!(classify_logitech_hidpp_report(&[0x11, 0x01, 0x09, 0x00, 0x00, 0xc7]), None);
     }
 
     #[test]
