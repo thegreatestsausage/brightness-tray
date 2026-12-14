@@ -124,7 +124,7 @@ brightness_down = ""
 brightness-tray.exe --list
 brightness-tray.exe --set <0-100> [--monitor N]
 brightness-tray.exe --autostart on|off
-brightness-tray.exe --help
+brightness-tray.exe --help | -h
 ```
 
 - `--list` — вывести список мониторов с индексом, именем, бэкендом (DDC/CI или WMI) и текущей яркостью.

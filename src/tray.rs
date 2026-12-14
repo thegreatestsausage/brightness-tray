@@ -1,4 +1,5 @@
 use crate::log;
+use std::cell::Cell;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
@@ -100,6 +101,7 @@ pub struct TrayIcon {
     hwnd: HWND,
     callback_msg: u32,
     icon: HICON,
+    added: Cell<bool>,
 }
 
 impl TrayIcon {
@@ -108,9 +110,18 @@ impl TrayIcon {
             hwnd,
             callback_msg,
             icon: create_sun_icon()?,
+            added: Cell::new(false),
         };
-        tray.re_add()?;
+        if let Err(e) = tray.re_add() {
+            log::warn(&format!(
+                "Tray icon deferred (taskbar not ready yet): {e}"
+            ));
+        }
         Ok(tray)
+    }
+
+    pub fn is_added(&self) -> bool {
+        self.added.get()
     }
 
     fn data(&self, flags: NOTIFY_ICON_DATA_FLAGS) -> NOTIFYICONDATAW {
@@ -128,12 +139,22 @@ impl TrayIcon {
     pub fn re_add(&self) -> Result<(), String> {
         let mut data = self.data(NIF_MESSAGE | NIF_ICON | NIF_TIP);
         copy_text(&mut data.szTip, "Brightness Tray");
-        unsafe { Shell_NotifyIconW(NIM_ADD, &data) }
-            .ok()
-            .map_err(|e| format!("Failed to add tray icon: {e}"))
+        match unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.ok() {
+            Ok(()) => {
+                self.added.set(true);
+                Ok(())
+            }
+            Err(e) => {
+                self.added.set(false);
+                Err(format!("Failed to add tray icon: {e}"))
+            }
+        }
     }
 
     pub fn update_tooltip(&self, text: &str) {
+        if !self.added.get() {
+            return;
+        }
         let mut data = self.data(NIF_TIP);
         copy_text(&mut data.szTip, text);
         unsafe {
@@ -142,6 +163,9 @@ impl TrayIcon {
     }
 
     pub fn show_balloon(&self, title: &str, text: &str, is_error: bool) {
+        if !self.added.get() {
+            return;
+        }
         let mut data = self.data(NIF_INFO);
         copy_text(&mut data.szInfoTitle, title);
         copy_text(&mut data.szInfo, text);
@@ -152,6 +176,9 @@ impl TrayIcon {
     }
 
     pub fn get_rect(&self) -> Option<RECT> {
+        if !self.added.get() {
+            return None;
+        }
         icon_rect(self.hwnd, ICON_ID)
     }
 }
@@ -159,7 +186,9 @@ impl TrayIcon {
 impl Drop for TrayIcon {
     fn drop(&mut self) {
         unsafe {
-            let _ = Shell_NotifyIconW(NIM_DELETE, &self.data(NOTIFY_ICON_DATA_FLAGS(0)));
+            if self.added.get() {
+                let _ = Shell_NotifyIconW(NIM_DELETE, &self.data(NOTIFY_ICON_DATA_FLAGS(0)));
+            }
             let _ = DestroyIcon(self.icon);
         }
     }

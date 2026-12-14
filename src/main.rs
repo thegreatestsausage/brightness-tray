@@ -284,6 +284,7 @@ const WM_APP_SET_ONE: u32 = WM_APP + 4;
 const WM_APP_MONITORS_UPDATED: u32 = WM_APP + 5;
 const TIMER_SCHEDULE: usize = 1;
 const TIMER_REENUM: usize = 2;
+const TIMER_TRAY_RETRY: usize = 3;
 
 struct App {
     hwnd: HWND,
@@ -350,9 +351,16 @@ impl App {
             app.error(&error);
         }
         app.register_hotkeys();
-        configure_input(hwnd, app.config.hotkeys.media_brightness_keys);
+        if app.config.hotkeys.media_brightness_keys {
+            configure_input(hwnd, true);
+        }
         if unsafe { SetTimer(hwnd, TIMER_SCHEDULE, 60_000, None) } == 0 {
             return Err("Failed to start schedule timer".into());
+        }
+        if !app.tray.is_added() {
+            unsafe {
+                let _ = SetTimer(hwnd, TIMER_TRAY_RETRY, 5_000, None);
+            }
         }
         Ok(app)
     }
@@ -562,6 +570,15 @@ impl App {
                 self.refresh_pending = false;
                 self.worker.refresh(None);
             }
+            WM_TIMER if wp.0 == TIMER_TRAY_RETRY => {
+                if self.tray.is_added() || self.tray.re_add().is_ok() {
+                    unsafe {
+                        let _ = KillTimer(self.hwnd, TIMER_TRAY_RETRY);
+                    }
+                    self.update_tooltip(&self.worker.snapshot());
+                    log::info("Tray icon added after retry");
+                }
+            }
             WM_DISPLAYCHANGE | WM_POWERBROADCAST
                 if msg == WM_DISPLAYCHANGE
                     || matches!(wp.0 as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) =>
@@ -583,6 +600,9 @@ impl App {
                 if let Err(e) = self.tray.re_add() {
                     log::warn(&e);
                 } else {
+                    unsafe {
+                        let _ = KillTimer(self.hwnd, TIMER_TRAY_RETRY);
+                    }
                     self.update_tooltip(&self.worker.snapshot());
                 }
             }
@@ -601,6 +621,7 @@ impl Drop for App {
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_SCHEDULE);
             let _ = KillTimer(self.hwnd, TIMER_REENUM);
+            let _ = KillTimer(self.hwnd, TIMER_TRAY_RETRY);
         }
     }
 }

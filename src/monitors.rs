@@ -310,18 +310,11 @@ struct WmiSession {
 }
 
 impl WmiSession {
-    fn connect() -> WinResult<Self> {
+    fn connect_in_apartment() -> WinResult<IWbemServices> {
         // Win32_System_Rpc defines these two constants, but no RPC calls are needed here.
         const RPC_C_AUTHN_WINNT: u32 = 10;
         const RPC_C_AUTHZ_NONE: u32 = 0;
         unsafe {
-            let status = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let apartment = if status == RPC_E_CHANGED_MODE {
-                None
-            } else {
-                status.ok()?;
-                Some(ComApartment)
-            };
             let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)?;
             let empty = BSTR::new();
             let services = locator.ConnectServer(
@@ -343,11 +336,27 @@ impl WmiSession {
                 None,
                 EOAC_NONE,
             )?;
-            Ok(Self {
-                services,
-                _apartment: apartment,
-            })
+            Ok(services)
         }
+    }
+
+    fn connect() -> Result<Self, String> {
+        let apartment = unsafe {
+            let status = CoInitializeEx(None, COINIT_MULTITHREADED);
+            if status == RPC_E_CHANGED_MODE {
+                None
+            } else {
+                status.ok().map_err(|e| e.to_string())?;
+                Some(ComApartment)
+            }
+        };
+        // Convert any COM Error (which can hold a live IErrorInfo ComPtr) to String
+        // before `apartment` drops and calls CoUninitialize().
+        let services = Self::connect_in_apartment().map_err(|e| e.to_string())?;
+        Ok(Self {
+            services,
+            _apartment: apartment,
+        })
     }
 
     fn query(&self, query: &str) -> WinResult<Vec<IWbemClassObject>> {
@@ -434,8 +443,7 @@ fn property(object: &IWbemClassObject, name: PCWSTR) -> WinResult<VARIANT> {
     Ok(value)
 }
 
-fn enumerate_wmi(monitors: &mut Vec<Monitor>) -> WinResult<()> {
-    let session = Rc::new(WmiSession::connect()?);
+fn enumerate_wmi_in_session(session: &Rc<WmiSession>, monitors: &mut Vec<Monitor>) -> WinResult<()> {
     let panels = session.query(
         "SELECT InstanceName, CurrentBrightness FROM WmiMonitorBrightness WHERE Active = TRUE",
     )?;
@@ -468,10 +476,16 @@ fn enumerate_wmi(monitors: &mut Vec<Monitor>) -> WinResult<()> {
                 backend: MonitorBackend::Wmi,
                 brightness,
             },
-            control: Control::Wmi(Rc::clone(&session), path),
+            control: Control::Wmi(Rc::clone(session), path),
         });
     }
     Ok(())
+}
+
+fn enumerate_wmi(monitors: &mut Vec<Monitor>) -> Result<(), String> {
+    let session = Rc::new(WmiSession::connect()?);
+    // Format and drop any COM Error while `session` still keeps the COM apartment alive.
+    enumerate_wmi_in_session(&session, monitors).map_err(|e| e.to_string())
 }
 
 enum Control {
